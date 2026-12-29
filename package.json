@@ -1,0 +1,16 @@
+{
+  "name": "gitwatch",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "bun run --filter '@gitwatch/web' dev",
+    "dev:auth": "bun run --filter '@gitwatch/auth' dev",
+    "build": "bun run --filter '*' build",
+    "typecheck": "bun run --filter '*' typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2"
+  }
+}

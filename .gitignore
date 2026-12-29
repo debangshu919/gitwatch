@@ -1,0 +1,42 @@
+# Build output
+bin/
+dist/
+out/
+*.exe
+*.test
+*.out
+coverage
+coverage.out
+*.coverprofile
+
+# Dependencies
+node_modules/
+vendor/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.local
+
+# Logs and caches
+logs/
+*.log
+.cache/
+.eslintcache
+*.tsbuildinfo
+.turbo/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Docker / local data
+pgdata/

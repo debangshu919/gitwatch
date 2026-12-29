@@ -1,0 +1,214 @@
+name: gitwatch
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-env: &app-env
+  ENV: ${ENV:-dev}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  LOG_FORMAT: json
+  KAFKA_BROKERS: kafka:9093
+
+x-app-deps: &app-deps
+  postgres:
+    condition: service_healthy
+  kafka-init:
+    condition: service_completed_successfully
+
+x-go-health: &go-health
+  test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+  interval: 10s
+  timeout: 3s
+  retries: 8
+  start_period: 10s
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gitwatch
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-gitwatch}
+      POSTGRES_DB: gitwatch
+      POLLER_DB_PASSWORD: ${POLLER_DB_PASSWORD:-poller_dev}
+      NOTIFIER_DB_PASSWORD: ${NOTIFIER_DB_PASSWORD:-notifier_dev}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:-api_dev}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-auth_dev}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gitwatch -d gitwatch"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    logging: *default-logging
+
+  kafka:
+    image: apache/kafka:4.3.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: CONTROLLER://localhost:9091,HOST://0.0.0.0:9092,DOCKER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: HOST://localhost:9092,DOCKER://kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,HOST:PLAINTEXT,DOCKER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9091
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9093 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    logging: *default-logging
+
+  kafka-init:
+    image: apache/kafka:4.3.1
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        T=/opt/kafka/bin/kafka-topics.sh
+        B=kafka:9093
+        $$T --bootstrap-server $$B --create --if-not-exists --topic github.events \
+          --partitions 3 --replication-factor 1 --config retention.ms=604800000
+        $$T --bootstrap-server $$B --create --if-not-exists --topic notifications.dlq \
+          --partitions 1 --replication-factor 1 --config retention.ms=1209600000
+        echo "topics ready"
+    logging: *default-logging
+
+  poller:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.go
+      args:
+        SERVICE: poller
+    restart: unless-stopped
+    depends_on: *app-deps
+    environment:
+      <<: *app-env
+      POLLER_ADDR: ":8080"
+      POLLER_DATABASE_URL: postgres://poller_svc:${POLLER_DB_PASSWORD:-poller_dev}@postgres:5432/gitwatch?sslmode=disable
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    healthcheck:
+      <<: *go-health
+    logging: *default-logging
+
+  notifier:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.go
+      args:
+        SERVICE: notifier
+    restart: unless-stopped
+    depends_on: *app-deps
+    environment:
+      <<: *app-env
+      NOTIFIER_ADDR: ":8080"
+      NOTIFIER_DATABASE_URL: postgres://notifier_svc:${NOTIFIER_DB_PASSWORD:-notifier_dev}@postgres:5432/gitwatch?sslmode=disable
+      CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:-}
+    healthcheck:
+      <<: *go-health
+    logging: *default-logging
+
+  api:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.go
+      args:
+        SERVICE: api
+    restart: unless-stopped
+    depends_on: *app-deps
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      <<: *app-env
+      API_ADDR: ":8080"
+      API_DATABASE_URL: postgres://api_svc:${API_DB_PASSWORD:-api_dev}@postgres:5432/gitwatch?sslmode=disable
+      AUTH_JWKS_URL: http://auth:3001/api/auth/jwks
+      CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:-}
+    healthcheck:
+      <<: *go-health
+    logging: *default-logging
+
+  auth:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.auth
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      ENV: ${ENV:-dev}
+      AUTH_ADDR: ":3001"
+      AUTH_DATABASE_URL: postgres://auth_svc:${AUTH_DB_PASSWORD:-auth_dev}@postgres:5432/gitwatch?sslmode=disable
+      BETTER_AUTH_URL: ${PUBLIC_AUTH_URL:-http://localhost:3001}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+      start_period: 10s
+    logging: *default-logging
+
+  web:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      ENV: ${ENV:-dev}
+      WEB_ADDR: ":3000"
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
+      PUBLIC_AUTH_URL: ${PUBLIC_AUTH_URL:-http://localhost:3001}
+      API_URL: http://api:8080
+      AUTH_URL: http://auth:3001
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+      start_period: 10s
+    logging: *default-logging
+
+volumes:
+  pgdata:

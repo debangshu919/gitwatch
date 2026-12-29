@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./services/... ./internal/...
+      - name: Build
+        run: |
+          mkdir -p bin
+          go build -o bin/api ./services/api
+          go build -o bin/poller ./services/poller
+          go build -o bin/notifier ./services/notifier
+
+  bun:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose files
+        run: |
+          docker compose --project-directory . -f deploy/compose.yml config >/dev/null
+          ENV=production \
+          POSTGRES_ADMIN_PASSWORD=prod-admin \
+          POLLER_DB_PASSWORD=prod-poller \
+          NOTIFIER_DB_PASSWORD=prod-notifier \
+          API_DB_PASSWORD=prod-api \
+          AUTH_DB_PASSWORD=prod-auth \
+          GITHUB_TOKEN=prod-token \
+          CHANNEL_ENCRYPTION_KEY=prod-key \
+          BETTER_AUTH_SECRET=prod-secret \
+          GITHUB_CLIENT_ID=prod-client \
+          GITHUB_CLIENT_SECRET=prod-client-secret \
+          PUBLIC_API_URL=https://api.example.com \
+          PUBLIC_AUTH_URL=https://auth.example.com \
+          docker compose --project-directory . -f deploy/compose.yml -f deploy/compose.prod.yml --profile app config >/dev/null

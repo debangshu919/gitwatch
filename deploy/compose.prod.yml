@@ -1,0 +1,42 @@
+# Production overlay. Use with:
+#   docker compose --project-directory . -f deploy/compose.yml -f deploy/compose.prod.yml --profile app up -d --build
+#
+# Required secrets must be present in the environment or .env. Defaults from
+# compose.yml are rejected here so a production boot cannot start on placeholders.
+
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD}
+      POLLER_DB_PASSWORD: ${POLLER_DB_PASSWORD:?set POLLER_DB_PASSWORD}
+      NOTIFIER_DB_PASSWORD: ${NOTIFIER_DB_PASSWORD:?set NOTIFIER_DB_PASSWORD}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?set API_DB_PASSWORD}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?set AUTH_DB_PASSWORD}
+
+  poller:
+    environment:
+      ENV: production
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?set GITHUB_TOKEN}
+
+  notifier:
+    environment:
+      ENV: production
+      CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:?set CHANNEL_ENCRYPTION_KEY}
+
+  api:
+    environment:
+      ENV: production
+      CHANNEL_ENCRYPTION_KEY: ${CHANNEL_ENCRYPTION_KEY:?set CHANNEL_ENCRYPTION_KEY}
+
+  auth:
+    environment:
+      ENV: production
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:?set GITHUB_CLIENT_ID}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:?set GITHUB_CLIENT_SECRET}
+
+  web:
+    environment:
+      ENV: production
+      PUBLIC_API_URL: ${PUBLIC_API_URL:?set PUBLIC_API_URL}
+      PUBLIC_AUTH_URL: ${PUBLIC_AUTH_URL:?set PUBLIC_AUTH_URL}
